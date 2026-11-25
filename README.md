@@ -1,0 +1,144 @@
+# augudo-infra
+
+The DevOps lab for augudo. This repo is the **"how"** of deployment — the generic,
+reusable CI/CD building blocks. The app repos (starting with `augudo_blog_v2`) are the
+**"what"** — they import the workflows here and pass in their own specifics.
+
+> **If you are Claude CLI reading this:** this file is the project brief. The
+> "Roadmap" section below is an ordered, learn-as-you-go plan. Work one step at a time,
+> smallest reversible change first. Do not jump ahead to Ansible/Terraform/staging —
+> those are deliberately out of scope until the basics are solid. Confirm before any
+> outward action (creating releases, pushing tags, touching the live VPS).
+
+---
+
+## Why this repo exists
+
+Today, `augudo_blog_v2/.github/workflows/deploy.yml` does everything inline: a ~100-line
+file with the Docker Compose file and the `.env` file written as heredocs inside a shell
+`script:` block that runs over SSH. That works, but:
+
+- The deploy logic can't be run or tested anywhere except inside GitHub Actions.
+- Images are tagged `:latest` only — so there is **no rollback** and no deploy history.
+- Nothing is reusable. A second project would mean copy-pasting the whole thing.
+
+`augudo-infra` fixes this by turning deploy logic into **reusable GitHub workflows** +
+**plain scripts**, versioned with git tags, that any app repo can import.
+
+## The mental model: "what" vs "how"
+
+| Lives **here** (augudo-infra, generic) | Lives in the **app repo** (specific) |
+|---|---|
+| *How* to build & push an image to GHCR | *Which* images (backend, frontend) |
+| *How* to SSH over Tailscale and deploy  | *Which* compose file, which env vars  |
+| *How* to run tests                      | the app source code                   |
+| rollback / prune logic                  | —                                     |
+
+The app repo answers *what*; this repo answers *how*. Add a second app later and it
+reuses the same "how" with zero copy-paste.
+
+---
+
+## Target folder structure (where we're heading — not all built yet)
+
+```
+augudo-infra/
+├── .github/workflows/
+│   ├── build-push.yml        # on: workflow_call — generic build + push to GHCR
+│   ├── deploy-vps.yml        # on: workflow_call — Tailscale + SSH deploy
+│   └── test-django.yml       # on: workflow_call — generic Django test runner
+├── actions/                  # composite actions (finer-grained, added later)
+│   └── tailscale-ssh/
+│       └── action.yml
+├── scripts/                  # the real deploy logic — runnable locally AND in CI
+│   ├── deploy.sh             # login → pull → up -d → prune (runs on the VPS)
+│   ├── rollback.sh           # re-point to a previous image tag and redeploy
+│   └── render-env.sh         # build .env on the VPS from passed vars
+└── README.md
+```
+
+Build this incrementally. An empty repo with just this README is the correct Step 1.
+
+---
+
+## Roadmap (do these in order — one concept per step)
+
+Each step teaches one idea and is small enough to finish in a sitting. Nothing touches
+the live blog until Step 7.
+
+### Step 1 — Repo basics
+- Create the empty `augudo-infra` repo (private), add this README, push to `main`.
+- **Learn:** repo init, first commit, `main` branch.
+
+### Step 2 — git tags
+- Tag the current commit by hand: `git tag v0.1.0 && git push origin v0.1.0`.
+- Inspect it: `git show v0.1.0`, `git tag`, compare with a branch.
+- **Learn:** a *tag* is a frozen, named pointer at one commit (it never moves);
+  a *branch* moves as you commit. This is why we'll pin workflow imports to a tag.
+
+### Step 3 — GitHub Releases
+- On github.com, turn tag `v0.1.0` into a Release with short notes.
+- **Learn:** a Release is GitHub wrapping a tag with notes/artifacts. Tag = the git
+  object; Release = the GitHub presentation layer on top of it.
+
+### Step 4 — a reusable workflow (no consumer yet)
+- Add `.github/workflows/build-push.yml` with `on: workflow_call` and inputs like
+  `image-name`, `context`, `dockerfile`. It builds and pushes to GHCR.
+- **Learn:** `workflow_call` makes a workflow importable; `inputs:` and `secrets:` are
+  its parameters.
+
+### Step 5 — call it from a throwaway test
+- In a scratch workflow (or a test repo), call:
+  `uses: augustofaggion/augudo-infra/.github/workflows/build-push.yml@v0.1.0`.
+- **Learn:** how one repo invokes another's workflow, and `secrets: inherit`.
+
+### Step 6 — version bump discipline
+- Change the reusable workflow, commit, tag `v0.2.0`, cut a Release.
+- **Learn:** why consumers pin to `@v0.1.0` / `@v1` instead of `@main` — a bad push to
+  `main` would instantly break every consumer; a tag freezes a known-good version.
+
+### Step 7 — wire the real blog repo
+- Extract the current heredoc from the blog's `deploy.yml` into `scripts/deploy.sh` here,
+  commit a `deploy/compose.prod.yml` in the blog repo, and switch the blog's workflow to
+  **call** `build-push.yml` + `deploy-vps.yml` from this repo, pinned to a tag.
+- Switch image tags from `:latest` to **git-SHA tags** so rollback becomes real.
+- **Learn:** the full cross-repo CI/CD loop, and how rollback works once images are
+  uniquely tagged.
+
+### Out of scope for now (later stages — don't start these yet)
+- Staging environment (`compose.staging.yml`, a `staging` GitHub environment)
+- Infrastructure as code (Ansible for the VPS, Terraform for the droplet + DNS)
+- Observability (healthchecks, post-deploy smoke tests, uptime monitoring)
+- A local `Makefile` command surface (`make deploy/logs/rollback`)
+
+---
+
+## Current blog deploy setup (context for Step 7)
+
+The existing pipeline in `augudo_blog_v2/.github/workflows/deploy.yml`:
+
+- **Stages:** `test` (Django tests) → `build-and-push` (backend + frontend images to
+  `ghcr.io/augustofaggion/augudo-blog-*:latest`) → `deploy` (Tailscale + SSH to the VPS).
+- **Access:** the runner joins the Tailscale tailnet (`tailscale/github-action`) and then
+  SSHes to the VPS (`appleboy/ssh-action`) — SSH is not exposed publicly.
+- **On the box:** `/opt/augudo-blog/` holds a generated `docker-compose.yml` and `.env`;
+  deploy does `docker compose pull && up -d && image prune`.
+- **Secrets/vars:** stored in a GitHub `main` environment (VPS_HOST, VPS_USER,
+  VPS_SSH_KEY, DJANGO_SECRET_KEY, DATABASE_URL, Cloudinary, Resend, etc.).
+
+Known clean-ups to fold into Step 7:
+- Drop the `Debug secrets` step.
+- Stop passing the GHCR token on the `docker login` command line (it can leak via the
+  process list); use `--password-stdin`.
+- Commit the compose file instead of generating it from a heredoc.
+
+---
+
+## Conventions
+
+- **Version everything that's imported.** Consumers pin to a tag (`@v0.1.0`), never `@main`.
+- **Secrets never live in this repo.** They live in GitHub Actions secrets/environments.
+  This repo only references them by name.
+- **Scripts must be runnable by hand**, not only inside Actions — that's the whole point.
+- **Smallest reversible step first.** The live site stays deployable at every step.
+
