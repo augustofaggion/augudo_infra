@@ -103,34 +103,32 @@ environment secrets directly inside a normal job (`steps:` + `environment:`), or
 them to a reusable workflow through its own `secrets:` block.
 
 ### `deploy-vps.yml`
-Deploys a compose stack to a host over Tailscale by running `scripts/deploy.sh`. It does
-the box-prep `deploy.sh` stays out of: join the tailnet, configure SSH, log the host into
-GHCR (for private images), drop the `.env` on the host — then pull & restart on the pinned
-`--tag`. Inputs: `host`, `path`, `tag`, `compose-file`, `ssh-user`, `ghcr-user`. Secrets:
-`ssh-key`, `ts-oauth-client-id`, `ts-oauth-secret`, `ghcr-token` (optional), `env-file`
-(optional — full `.env` contents).
+Deploys a compose stack to a host over Tailscale by running `scripts/deploy.sh`. The job
+runs **inside the caller's GitHub Environment** (from the `environment` input), so it can
+read that environment's **per-branch** secrets — a plain `uses:` caller job can't. It then
+joins the tailnet, configures SSH, logs the host into GHCR, validates & writes the `.env`,
+and pulls & restarts on the pinned tag. Inputs: `path`, `tag`, `compose-file`,
+`environment`, `env-required` (optional). The caller passes `secrets: inherit`; connection
+values come from these **conventional** secret names in that environment: `VPS_HOST`,
+`VPS_USER`, `VPS_SSH_KEY`, `TS_OAUTH_CLIENT_ID`, `TS_OAUTH_SECRET`, `GHCR_TOKEN` (optional),
+`ENV_FILE` (optional — full `.env` contents).
 
 ```yaml
   deploy:
     needs: [build-backend, build-frontend]
     uses: augustofaggion/augudo_infra/.github/workflows/deploy-vps.yml@v0
     with:
-      host: ${{ vars.VPS_HOST }}
       path: /opt/augudo-blog
-      tag: ${{ github.sha }}
+      tag: v${{ github.run_number }}        # visible, auto-incrementing version
       compose-file: deploy/compose.prod.yml
-      ssh-user: ${{ vars.VPS_USER }}
-      ghcr-user: ${{ github.actor }}
-    secrets:
-      ssh-key: ${{ secrets.VPS_SSH_KEY }}
-      ts-oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
-      ts-oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
-      ghcr-token: ${{ secrets.GHCR_TOKEN }}
-      env-file: ${{ secrets.ENV_FILE }}
+      environment: ${{ github.ref_name }}   # per-branch GitHub Environment
+      env-required: deploy/.env.example
+    secrets: inherit
 ```
 
-Deploys pin `--tag ${{ github.sha }}`, so the compose must use `image: …:${IMAGE_TAG}` and
-a **rollback** is the same workflow run with an older sha.
+The deploy pins `--tag`, so the compose uses `image: …:${IMAGE_TAG}`. Using
+`v${{ github.run_number }}` gives an **auto-incrementing version** you can see in Portainer
+(`:v7`, next deploy `:v8`), and a **rollback** is the same workflow run with an older tag.
 
 **`.env` validation (catch a forgotten key):** pass `env-required: deploy/.env.example`
 (a committed keys-only file). Before deploying, `deploy-vps.yml` runs `check-env.sh` to

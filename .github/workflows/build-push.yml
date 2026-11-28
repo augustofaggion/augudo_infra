@@ -27,7 +27,7 @@ on:
         default: ""
     outputs:
       image:
-        description: "Image repository pushed to (tagged :<git-sha> and :latest)"
+        description: "Image repository pushed to (tagged :<git-sha>, :v<run_number> and :latest)"
         value: ${{ jobs.build-push.outputs.image }}
 
 jobs:
@@ -63,6 +63,7 @@ jobs:
           push: true
           tags: |
             ${{ steps.meta.outputs.image }}:${{ github.sha }}
+            ${{ steps.meta.outputs.image }}:v${{ github.run_number }}
             ${{ steps.meta.outputs.image }}:latest
           cache-from: type=gha
           cache-to: type=gha,mode=max
