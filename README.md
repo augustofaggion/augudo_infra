@@ -45,6 +45,7 @@ reuses the same "how" with zero copy-paste.
 augudo-infra/
 ├── .github/workflows/
 │   ├── build-push.yml        # on: workflow_call — generic build + push to GHCR
+│   ├── resolve-env.yml       # on: workflow_call — read per-branch env vars → JSON
 │   ├── deploy-vps.yml        # on: workflow_call — Tailscale + SSH deploy
 │   └── test-django.yml       # on: workflow_call — generic Django test runner
 ├── actions/                  # composite actions (finer-grained, added later)
@@ -62,6 +63,44 @@ augudo-infra/
 ```
 
 Build this incrementally. An empty repo with just this README is the correct Step 1.
+
+---
+
+## Reusable workflows available
+
+### `build-push.yml`
+Builds a Docker image from the caller's repo and pushes it to GHCR, tagged
+`:<git-sha>` and `:latest`. Inputs: `image-name`, `context`, `dockerfile`, `build-args`.
+
+### `resolve-env.yml`
+Reads **per-branch environment** variables and returns them as JSON. It exists because
+a job that *calls* a reusable workflow can't declare `environment:` itself, so it can't
+see environment-scoped vars. This job can (it sets `environment:` from an input), so it
+fetches them and hands them back.
+
+```yaml
+jobs:
+  resolve-env:
+    uses: augustofaggion/augudo_infra/.github/workflows/resolve-env.yml@v0
+    with:
+      environment: ${{ github.ref_name }}   # 'main', 'develop', … auto per branch
+      vars: |
+        NEXT_PUBLIC_API_URL
+
+  build-frontend:
+    needs: [resolve-env]
+    uses: augustofaggion/augudo_infra/.github/workflows/build-push.yml@v0
+    permissions: { contents: read, packages: write }
+    with:
+      image-name: my-frontend
+      context: ./frontend
+      build-args: |
+        NEXT_PUBLIC_API_URL=${{ fromJSON(needs.resolve-env.outputs.values).NEXT_PUBLIC_API_URL }}
+```
+
+**Vars only, never secrets** — job outputs aren't a safe channel for secrets. Read
+environment secrets directly inside a normal job (`steps:` + `environment:`), or pass
+them to a reusable workflow through its own `secrets:` block.
 
 ---
 
@@ -110,11 +149,6 @@ the live blog until Step 7.
   uniquely tagged.
 
 ### Out of scope for now (later stages — don't start these yet)
-- A reusable `resolve-env.yml` — generalize the per-branch env-var resolution. Today
-  each app hand-writes a `resolve-env` job (one that *can* declare `environment:`) to
-  read branch-scoped vars and feed them to `build-push.yml` as `build-args`, because a
-  reusable-workflow caller job can't set `environment:` itself. When a second app needs
-  the same shape, lift it here as a reusable workflow that takes a list of var names.
 - Staging environment (`compose.staging.yml`, a `staging` GitHub environment)
 - Infrastructure as code (Ansible for the VPS, Terraform for the droplet + DNS)
 - Observability (healthchecks, post-deploy smoke tests, uptime monitoring)

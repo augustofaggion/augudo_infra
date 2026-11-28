@@ -1,0 +1,57 @@
+# Reusable workflow: resolve per-branch ENVIRONMENT variables and hand them back
+# as JSON, so a reusable-workflow caller job (which cannot declare `environment:`
+# itself) can still get at environment-scoped values.
+#
+# Other repos import it with:
+#   resolve-env:
+#     uses: augustofaggion/augudo_infra/.github/workflows/resolve-env.yml@<tag>
+#     with:
+#       environment: ${{ github.ref_name }}   # 'main', 'develop', …
+#       vars: |
+#         NEXT_PUBLIC_API_URL
+#         SOME_OTHER_VAR
+#
+# Then a build job consumes a value with:
+#   ${{ fromJSON(needs.resolve-env.outputs.values).NEXT_PUBLIC_API_URL }}
+#
+# VARS ONLY — never secrets. Job outputs are not a safe channel for secrets;
+# environment secrets should be read directly inside a normal job (one with
+# `steps:` that sets `environment:`), or passed to a reusable workflow via its
+# own `secrets:` block.
+name: resolve-env
+
+on:
+  workflow_call:
+    inputs:
+      environment:
+        description: "GitHub Environment to read vars from (e.g. the branch name)"
+        required: true
+        type: string
+      vars:
+        description: "Newline-separated variable NAMES to resolve from that environment"
+        required: true
+        type: string
+    outputs:
+      values:
+        description: "JSON object { NAME: value } for the requested vars"
+        value: ${{ jobs.resolve.outputs.values }}
+
+jobs:
+  resolve:
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+    outputs:
+      values: ${{ steps.pick.outputs.values }}
+    steps:
+      - id: pick
+        env:
+          # toJSON(vars) dumps every var visible to THIS job — which, because the
+          # job is tied to `inputs.environment`, includes that environment's vars.
+          ALL_VARS: ${{ toJSON(vars) }}
+          WANTED: ${{ inputs.vars }}
+        run: |
+          values="$(jq -cn --argjson all "$ALL_VARS" --arg wanted "$WANTED" '
+            ($wanted | split("\n") | map(select(length > 0))) as $keys
+            | $all | with_entries(select(.key as $k | $keys | index($k)))
+          ')"
+          echo "values=$values" >> "$GITHUB_OUTPUT"
