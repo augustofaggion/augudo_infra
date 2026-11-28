@@ -54,6 +54,10 @@ augudo-infra/
 │   ├── deploy.sh             # login → pull → up -d → prune (runs on the VPS)
 │   ├── rollback.sh           # re-point to a previous image tag and redeploy
 │   └── render-env.sh         # build .env on the VPS from passed vars
+├── tests/                    # offline checks — prove a change works before tagging
+│   ├── fixtures/sample-app/  # a trivial fixture image (never grows)
+│   ├── build-push.test.sh    # mirrors build-push.yml against a local registry
+│   └── run.sh                # actionlint + build-push test; exit 0 = safe to tag
 └── README.md
 ```
 
@@ -133,6 +137,29 @@ Known clean-ups to fold into Step 7:
 - Commit the compose file instead of generating it from a heredoc.
 
 ---
+
+## Testing locally
+
+The whole point of this repo being a "lab" is that you can prove a change works on
+your laptop **before** tagging it and before any app imports it — no GitHub, no
+GHCR, no live VPS.
+
+```bash
+make test
+```
+
+(or `./tests/run.sh` directly). Run `make` on its own to see all commands.
+Exit `0` = safe to commit and tag. It runs two checks:
+
+- **actionlint** — the workflow YAML is still valid (via the `rhysd/actionlint`
+  Docker image, so nothing needs installing).
+- **build-push behavior** — builds a trivial fixture image and pushes it to a
+  throwaway local `registry:2` on `localhost:5001`, then verifies both tags
+  (`:<sha>` and `:latest`) landed and the image runs. This mirrors
+  `build-push.yml` exactly; only GHCR auth and GitHub's build cache are left
+  untested (both are environment-specific). See [`tests/README.md`](tests/README.md).
+
+Requires Docker Desktop running. The registry and images are cleaned up automatically.
 
 ## Conventions
 
