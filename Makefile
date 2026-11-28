@@ -6,7 +6,7 @@
 # Version for `make release`, e.g. make release VERSION=v0.2.0
 VERSION ?=
 
-.PHONY: help test test-build lint clean tags release promote
+.PHONY: help test test-build test-deploy lint clean tags release promote
 
 help: ## Show this help
 	@echo "augudo-infra — available commands:"
@@ -20,6 +20,9 @@ test: ## Run ALL local checks (actionlint + build-push). Exit 0 = safe to tag.
 
 test-build: ## Run only the build-push behavior test (skips actionlint)
 	@./tests/build-push.test.sh
+
+test-deploy: ## Real deploy smoke test via deploy.sh (DEPLOY_TEST_HOST=<host>, default localhost)
+	@./tests/deploy.test.sh
 
 lint: ## Lint the workflow YAML only (fast)
 	@if command -v actionlint >/dev/null 2>&1; then \

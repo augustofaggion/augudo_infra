@@ -1,0 +1,10 @@
+# Trivial stack used ONLY to prove deploy.sh works end to end (scp → compose up).
+# Public image, no secrets, boring on purpose — if it fails, it's deploy.sh's fault,
+# not the app's. Uses ${IMAGE_TAG} so the test also exercises tag substitution.
+services:
+  web:
+    image: nginx:${IMAGE_TAG:-alpine}
+    container_name: augudo-deploy-test-web
+    ports:
+      - "8099:80"
+    restart: "no"
