@@ -1,0 +1,133 @@
+# Reusable workflow: deploy a compose stack to a host over Tailscale, using
+# scripts/deploy.sh from this repo. It does the box-prep that deploy.sh stays out
+# of — join the tailnet, set up SSH, log the host into GHCR (for private images),
+# drop the rendered .env on the host — then runs deploy.sh to pull & restart.
+#
+# Example caller:
+#   deploy:
+#     needs: [build-backend, build-frontend]
+#     uses: augustofaggion/augudo_infra/.github/workflows/deploy-vps.yml@v0
+#     with:
+#       host: ${{ vars.VPS_HOST }}
+#       path: /opt/augudo-blog
+#       tag: ${{ github.sha }}
+#       compose-file: deploy/compose.prod.yml
+#       ssh-user: ${{ vars.VPS_USER }}
+#       ghcr-user: ${{ github.actor }}
+#     secrets:
+#       ssh-key: ${{ secrets.VPS_SSH_KEY }}
+#       ts-oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+#       ts-oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
+#       ghcr-token: ${{ secrets.GHCR_TOKEN }}
+#       env-file: ${{ secrets.ENV_FILE }}     # optional: full .env contents
+name: deploy-vps
+
+on:
+  workflow_call:
+    inputs:
+      host:         { description: "Target host (e.g. the Tailscale IP)", required: true,  type: string }
+      path:         { description: "Deploy dir on the host",             required: true,  type: string }
+      tag:          { description: "Image tag to deploy (usually the git sha)", required: true, type: string }
+      compose-file: { description: "Path in the caller repo to the prod compose file", required: true, type: string }
+      ssh-user:     { description: "SSH user on the host",               required: true,  type: string }
+      ghcr-user:    { description: "GHCR username for the host login",   required: false, type: string, default: "" }
+      tailscale-tags: { description: "Tailscale ACL tags for the runner", required: false, type: string, default: "tag:ci" }
+      infra-ref:    { description: "Ref of augudo_infra to take deploy.sh from", required: false, type: string, default: "v0" }
+      env-required: { description: "Path in caller repo to a required-keys file (e.g. deploy/.env.example); enables .env validation", required: false, type: string, default: "" }
+    secrets:
+      ssh-key:            { required: true }
+      ts-oauth-client-id: { required: true }
+      ts-oauth-secret:    { required: true }
+      ghcr-token:         { required: false }
+      env-file:           { required: false }
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout caller repo (for the compose file)
+        uses: actions/checkout@v4
+
+      - name: Fetch deploy.sh from augudo_infra
+        uses: actions/checkout@v4
+        with:
+          repository: augustofaggion/augudo_infra
+          ref: ${{ inputs.infra-ref }}
+          path: .augudo_infra
+
+      - name: Validate .env has all required keys (names only, never values)
+        env:
+          ENV_FILE: ${{ secrets.env-file }}
+          ENV_REQUIRED: ${{ inputs.env-required }}
+        run: |
+          if [ -n "$ENV_FILE" ] && [ -n "$ENV_REQUIRED" ]; then
+            printf '%s' "$ENV_FILE" > "$RUNNER_TEMP/deploy.env"
+            bash .augudo_infra/scripts/check-env.sh --env "$RUNNER_TEMP/deploy.env" --required "$ENV_REQUIRED"
+            rm -f "$RUNNER_TEMP/deploy.env"
+          else
+            echo "env validation skipped (needs both the env-file secret and the env-required input)"
+          fi
+
+      - name: Connect to Tailscale
+        uses: tailscale/github-action@v4
+        with:
+          oauth-client-id: ${{ secrets.ts-oauth-client-id }}
+          oauth-secret: ${{ secrets.ts-oauth-secret }}
+          tags: ${{ inputs.tailscale-tags }}
+
+      - name: Configure SSH
+        env:
+          SSH_KEY: ${{ secrets.ssh-key }}
+          HOST: ${{ inputs.host }}
+          SSH_USER: ${{ inputs.ssh-user }}
+        run: |
+          mkdir -p ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/id_deploy
+          chmod 600 ~/.ssh/id_deploy
+          {
+            echo "Host $HOST"
+            echo "  User $SSH_USER"
+            echo "  IdentityFile ~/.ssh/id_deploy"
+            echo "  StrictHostKeyChecking accept-new"
+          } >> ~/.ssh/config
+
+      - name: Log host into GHCR (for private images)
+        env:
+          GHCR_TOKEN: ${{ secrets.ghcr-token }}
+          GHCR_USER: ${{ inputs.ghcr-user }}
+          HOST: ${{ inputs.host }}
+        run: |
+          # shellcheck disable=SC2029  # $GHCR_USER is a runner value we intend to send to the host
+          if [ -n "$GHCR_TOKEN" ]; then
+            printf '%s' "$GHCR_TOKEN" | ssh "$HOST" "docker login ghcr.io -u '$GHCR_USER' --password-stdin"
+          else
+            echo "no ghcr-token provided — assuming public images"
+          fi
+
+      - name: Render .env on the host
+        env:
+          ENV_FILE: ${{ secrets.env-file }}
+          HOST: ${{ inputs.host }}
+          DEPLOY_PATH: ${{ inputs.path }}
+        run: |
+          # shellcheck disable=SC2029  # $DEPLOY_PATH is a runner value we intend to expand here
+          if [ -n "$ENV_FILE" ]; then
+            ssh "$HOST" "mkdir -p '$DEPLOY_PATH'"
+            printf '%s' "$ENV_FILE" | ssh "$HOST" "cat > '$DEPLOY_PATH/.env'"
+            echo "wrote .env to $HOST:$DEPLOY_PATH/.env"
+          else
+            echo "no env-file provided — assuming .env is already on the host"
+          fi
+
+      - name: Deploy
+        env:
+          HOST: ${{ inputs.host }}
+          DEPLOY_PATH: ${{ inputs.path }}
+          COMPOSE_FILE: ${{ inputs.compose-file }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          bash .augudo_infra/scripts/deploy.sh \
+            --host "$HOST" \
+            --path "$DEPLOY_PATH" \
+            --compose "$COMPOSE_FILE" \
+            --tag "$TAG"

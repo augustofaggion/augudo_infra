@@ -52,9 +52,9 @@ augudo-infra/
 │   └── tailscale-ssh/
 │       └── action.yml
 ├── scripts/                  # the real deploy logic — runnable locally AND in CI
-│   ├── deploy.sh             # login → pull → up -d → prune (runs on the VPS)
-│   ├── rollback.sh           # re-point to a previous image tag and redeploy
-│   └── render-env.sh         # build .env on the VPS from passed vars
+│   ├── deploy.sh             # scp compose → pull → up -d → prune (runnable by hand)
+│   ├── check-env.sh          # verify .env has all required keys (names only, no values)
+│   └── rollback.sh           # (later) re-point to a previous image tag and redeploy
 ├── tests/                    # offline checks — prove a change works before tagging
 │   ├── fixtures/sample-app/  # a trivial fixture image (never grows)
 │   ├── build-push.test.sh    # mirrors build-push.yml against a local registry
@@ -101,6 +101,42 @@ jobs:
 **Vars only, never secrets** — job outputs aren't a safe channel for secrets. Read
 environment secrets directly inside a normal job (`steps:` + `environment:`), or pass
 them to a reusable workflow through its own `secrets:` block.
+
+### `deploy-vps.yml`
+Deploys a compose stack to a host over Tailscale by running `scripts/deploy.sh`. It does
+the box-prep `deploy.sh` stays out of: join the tailnet, configure SSH, log the host into
+GHCR (for private images), drop the `.env` on the host — then pull & restart on the pinned
+`--tag`. Inputs: `host`, `path`, `tag`, `compose-file`, `ssh-user`, `ghcr-user`. Secrets:
+`ssh-key`, `ts-oauth-client-id`, `ts-oauth-secret`, `ghcr-token` (optional), `env-file`
+(optional — full `.env` contents).
+
+```yaml
+  deploy:
+    needs: [build-backend, build-frontend]
+    uses: augustofaggion/augudo_infra/.github/workflows/deploy-vps.yml@v0
+    with:
+      host: ${{ vars.VPS_HOST }}
+      path: /opt/augudo-blog
+      tag: ${{ github.sha }}
+      compose-file: deploy/compose.prod.yml
+      ssh-user: ${{ vars.VPS_USER }}
+      ghcr-user: ${{ github.actor }}
+    secrets:
+      ssh-key: ${{ secrets.VPS_SSH_KEY }}
+      ts-oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+      ts-oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
+      ghcr-token: ${{ secrets.GHCR_TOKEN }}
+      env-file: ${{ secrets.ENV_FILE }}
+```
+
+Deploys pin `--tag ${{ github.sha }}`, so the compose must use `image: …:${IMAGE_TAG}` and
+a **rollback** is the same workflow run with an older sha.
+
+**`.env` validation (catch a forgotten key):** pass `env-required: deploy/.env.example`
+(a committed keys-only file). Before deploying, `deploy-vps.yml` runs `check-env.sh` to
+confirm the `ENV_FILE` secret has every required key with a non-empty value — printing
+**key names only, never values** — and fails the deploy if any are missing. So a typo or a
+forgotten line in the pasted `ENV_FILE` is caught in CI instead of crashing the app on the box.
 
 ---
 
