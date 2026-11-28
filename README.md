@@ -161,6 +161,54 @@ Exit `0` = safe to commit and tag. It runs two checks:
 
 Requires Docker Desktop running. The registry and images are cleaned up automatically.
 
+## Releasing a version
+
+Consumers pin to a tag (`@v0.2.0`), so cutting a new version = creating and pushing
+a git tag. Do it with one command:
+
+```bash
+make release VERSION=v0.2.0
+```
+
+Before it tags anything, `make release` runs four safety checks and **stops if any fail**:
+
+1. `VERSION` is set and looks like `vX.Y.Z`.
+2. The working tree is clean — a tag must point at committed code.
+3. That tag doesn't already exist (won't clobber an existing release).
+4. `make test` passes — **a tag must point at green code.**
+
+Only then does it create an annotated tag and `git push origin <tag>`. That push is
+the one outward action, and you run it deliberately.
+
+**Typical flow:**
+
+```bash
+git add -A && git commit -m "describe the change"
+```
+
+```bash
+make release VERSION=v0.2.0
+```
+
+List what's already released:
+
+```bash
+make tags
+```
+
+Optionally turn the tag into a GitHub Release (notes/artifacts on top of the tag):
+
+```bash
+gh release create v0.2.0 --generate-notes
+```
+
+**Version bumps:** patch (`v0.1.0 → v0.1.1`) for fixes, minor (`v0.2.0`) for new
+inputs/features, major for breaking changes to a workflow's inputs. Consumers stay on
+their pinned tag until they choose to bump — so a release can never break them by surprise.
+
+> Note: `v0.1.0` predates this test harness (it points at the first commit). `v0.2.0`
+> will be the first tag that includes `tests/` and the `Makefile`.
+
 ## Conventions
 
 - **Version everything that's imported.** Consumers pin to a tag (`@v0.1.0`), never `@main`.
