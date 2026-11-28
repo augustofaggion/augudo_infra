@@ -6,7 +6,7 @@
 # Version for `make release`, e.g. make release VERSION=v0.2.0
 VERSION ?=
 
-.PHONY: help test test-build lint clean tags release
+.PHONY: help test test-build lint clean tags release promote
 
 help: ## Show this help
 	@echo "augudo-infra — available commands:"
@@ -49,7 +49,24 @@ release: ## Tag a version and push it (make release VERSION=v0.2.0). Runs tests 
 	@$(MAKE) --no-print-directory test
 	@git tag -a "$(VERSION)" -m "Release $(VERSION)"
 	@git push origin "$(VERSION)"
-	@echo
-	@echo "✓ Tagged and pushed $(VERSION). Consumers can now pin @$(VERSION)."
-	@echo "  Optional: cut a GitHub Release from it:"
-	@echo "    gh release create $(VERSION) --generate-notes"
+	@# Move the floating major tag (e.g. v0) to this release so @v0 == newest.
+	@# -f is required because we are deliberately re-pointing a tag that already exists.
+	@MAJOR="$$(echo '$(VERSION)' | cut -d. -f1)"; \
+		echo "→ Moving floating major tag $$MAJOR -> $(VERSION)…"; \
+		git tag -f "$$MAJOR" "$(VERSION)" >/dev/null; \
+		git push -f origin "$$MAJOR"; \
+		echo; \
+		echo "✓ Released $(VERSION) and moved $$MAJOR."; \
+		echo "  Exact pin (clients — frozen, safe):   @$(VERSION)"; \
+		echo "  Moving major (your blog — newest):    @$$MAJOR"; \
+		echo "  Optional GitHub Release: gh release create $(VERSION) --generate-notes"
+
+promote: ## Point the floating major tag at an EXISTING release (make promote VERSION=v0.1.2)
+	@test -n "$(VERSION)" || { echo "Usage: make promote VERSION=v0.1.2"; exit 1; }
+	@git rev-parse "$(VERSION)" >/dev/null 2>&1 \
+		|| { echo "✗ Tag $(VERSION) does not exist — release it first."; exit 1; }
+	@# -f re-points a tag that already exists; here we move the major alias on purpose.
+	@MAJOR="$$(echo '$(VERSION)' | cut -d. -f1)"; \
+		git tag -f "$$MAJOR" "$(VERSION)" >/dev/null; \
+		git push -f origin "$$MAJOR"; \
+		echo "✓ Moved $$MAJOR -> $(VERSION). Consumers on @$$MAJOR now get $(VERSION)."

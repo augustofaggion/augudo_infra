@@ -110,6 +110,11 @@ the live blog until Step 7.
   uniquely tagged.
 
 ### Out of scope for now (later stages — don't start these yet)
+- A reusable `resolve-env.yml` — generalize the per-branch env-var resolution. Today
+  each app hand-writes a `resolve-env` job (one that *can* declare `environment:`) to
+  read branch-scoped vars and feed them to `build-push.yml` as `build-args`, because a
+  reusable-workflow caller job can't set `environment:` itself. When a second app needs
+  the same shape, lift it here as a reusable workflow that takes a list of var names.
 - Staging environment (`compose.staging.yml`, a `staging` GitHub environment)
 - Infrastructure as code (Ansible for the VPS, Terraform for the droplet + DNS)
 - Observability (healthchecks, post-deploy smoke tests, uptime monitoring)
